@@ -32,10 +32,23 @@ variable "schedule_expression" {
   default     = "rate(5 minutes)"
 }
 
+variable "alerts_enabled" {
+  description = "true = create the alert topic, the alert memory table and the email subscription. Set by the pipeline from whether the ALERT_EMAIL secret exists."
+  type        = bool
+  default     = false
+}
+
 variable "alert_email" {
-  description = "Optional. If set, failures are emailed here (you must confirm the subscription)."
+  description = "Where alerts are emailed (only used when alerts_enabled is true). You must confirm the subscription from the first email AWS sends."
   type        = string
   default     = ""
+  sensitive   = true
+}
+
+variable "alert_reminder_hours" {
+  description = "How often a problem that is still unresolved is emailed again."
+  type        = number
+  default     = 24
 }
 
 variable "git_sha" {

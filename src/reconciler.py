@@ -54,7 +54,7 @@ class Reconciler:
         self._poll_seconds = poll_seconds
         self.findings: list[dict[str, Any]] = []
 
-    # ------------------------------------------------------------------ public
+    # public
 
     def run(self) -> list[dict[str, Any]]:
         self.findings = []
@@ -93,7 +93,7 @@ class Reconciler:
                           f"Group {name!r} starts with the watched prefix {prefix!r} but is not in the mapping "
                           "file, so it receives no access. Add a rule, or fix the group name.")
 
-    # --------------------------------------------------------------- one group
+    # one group
 
     def _reconcile_group(self, entry: Mapping, by_name: dict[str, str]) -> None:
         group_id = self._group_id(entry.group)
@@ -121,7 +121,7 @@ class Reconciler:
         self._ensure_policies(entry, ps_arn, preexisting)
         self._ensure_assignment(entry, ps_arn, group_id)
 
-    # ------------------------------------------------------------- permission set
+    # permission set
 
     def _create_permission_set(self, entry: Mapping) -> str:
         kwargs: dict[str, Any] = {
@@ -138,7 +138,8 @@ class Reconciler:
         arn = self.sso.create_permission_set(**kwargs)["PermissionSet"]["PermissionSetArn"]
         note = f" Justification: {entry.justification}" if entry.justification else ""
         self._add(2, "info", "PERMISSION_SET_CREATED", entry.group,
-                  f"Created permission set {entry.permission_set_name}.{note}", "created")
+                  f"Created permission set {entry.permission_set_name}.{note}", "created",
+                  details=self._details(entry))
         return arn
 
     def _ensure_policies(self, entry: Mapping, ps_arn: str, preexisting: bool) -> None:
@@ -159,7 +160,8 @@ class Reconciler:
             self.sso.attach_managed_policy_to_permission_set(
                 InstanceArn=self.instance_arn, PermissionSetArn=ps_arn, ManagedPolicyArn=arn)
             attached_now = True
-            self._add(2, "info", "POLICY_ATTACHED", entry.group, f"Attached {arn}.", "attached")
+            self._add(2, "info", "POLICY_ATTACHED", entry.group, f"Attached {arn}.", "attached",
+                      details={"policy": arn})
 
         # A policy added to a permission set that is already assigned must be pushed to the accounts.
         if attached_now and preexisting:
@@ -172,7 +174,7 @@ class Reconciler:
                       f"Policies on {entry.permission_set_name} that the file does not declare: {', '.join(extra)}. "
                       "Reported only; auto-revert is a later phase.")
 
-    # ------------------------------------------------------------------ assignment
+    # assignment
 
     def _assignment_exists(self, ps_arn: str, group_id: str) -> bool:
         return any(
@@ -202,7 +204,8 @@ class Reconciler:
         if status == "SUCCEEDED":
             if self._assignment_exists(ps_arn, group_id):  # layer 2: confirm it really landed
                 self._add(2, "info", "ASSIGNMENT_CREATED", entry.group,
-                          f"Assigned {entry.permission_set_name} to the group on account {self.account_id}.", "created")
+                          f"Assigned {entry.permission_set_name} to the group on account {self.account_id}.", "created",
+                          details=self._details(entry))
             else:
                 self._add(2, "error", "ASSIGNMENT_NOT_VISIBLE", entry.group,
                           "AWS reported success but the assignment is not listed.")
@@ -225,7 +228,7 @@ class Reconciler:
                 self._sleep(self._poll_seconds)
         return status, reason
 
-    # --------------------------------------------------------------------- lookups
+    # lookups
 
     def _group_id(self, name: str) -> str | None:
         try:
@@ -254,7 +257,7 @@ class Reconciler:
             for t in tags
         )
 
-    # --------------------------------------------------------------------- helpers
+    # helpers
 
     @staticmethod
     def _paginate(fn: Callable[..., dict], key: str, **kwargs: Any) -> Iterator[Any]:
@@ -266,8 +269,23 @@ class Reconciler:
             if not token:
                 return
 
-    def _add(self, layer: int, severity: str, code: str, group: str, message: str, action: str = "none") -> None:
-        self.findings.append({
+    def _details(self, entry: Mapping) -> dict[str, Any]:
+        details: dict[str, Any] = {
+            "permission_set": entry.permission_set_name,
+            "policies": list(entry.managed_policies),
+            "session_duration": entry.session_duration,
+            "account_id": self.account_id,
+        }
+        if entry.justification:
+            details["justification"] = entry.justification
+        return details
+
+    def _add(self, layer: int, severity: str, code: str, group: str, message: str, action: str = "none",
+             details: dict[str, Any] | None = None) -> None:
+        finding: dict[str, Any] = {
             "layer": layer, "severity": severity, "code": code, "group": group,
             "message": message, "action": action, "dry_run": self.dry_run,
-        })
+        }
+        if details:
+            finding["details"] = details
+        self.findings.append(finding)

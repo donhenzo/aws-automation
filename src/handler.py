@@ -10,10 +10,42 @@ import boto3
 
 from allowlist import load_checked_mapping
 from mapping import MappingError
+from notifier import Notifier
 from reconciler import Reconciler
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+_LEVELS = {"error": logging.ERROR, "warning": logging.WARNING}
+
+
+def _make_notifier() -> Notifier:
+    """Email alerts are on only when Terraform has set ALERT_TOPIC_ARN."""
+    topic = os.environ.get("ALERT_TOPIC_ARN", "").strip()
+    if not topic:
+        return Notifier()
+    return Notifier(
+        sns=boto3.client("sns"),
+        dynamodb=boto3.client("dynamodb"),
+        topic_arn=topic,
+        table=os.environ.get("ALERT_TABLE", "").strip(),
+        reminder_hours=int(os.environ.get("ALERT_REMINDER_HOURS", "24")),
+    )
+
+
+def _safe_notify(notifier: Notifier, findings: list, dry_run: bool, account_id: str) -> list:
+    """Send the alert email. Never raises, so an alert problem cannot hide the real result."""
+    try:
+        return notifier.notify(findings, dry_run=dry_run, account_id=account_id)
+    except Exception as exc:  # pragma: no cover - the notifier already catches its own errors
+        extra = {"layer": 1, "severity": "error", "code": "NOTIFY_FAILED", "group": "*",
+                 "message": f"Alert email step failed: {type(exc).__name__}: {exc}", "action": "none", "dry_run": dry_run}
+        return [extra]
+
+
+def _log(findings: list) -> None:
+    for finding in findings:
+        logger.log(_LEVELS.get(finding["severity"], logging.INFO), json.dumps(finding))
 
 
 def handler(event, context):
@@ -21,11 +53,18 @@ def handler(event, context):
     here = os.path.dirname(__file__)
     path = os.environ.get("MAPPING_PATH", os.path.join(here, "mapping.json"))
     allowlist_path = os.environ.get("ALLOWLIST_PATH", os.path.join(here, "policy-allowlist.json"))
+    target = os.environ.get("TARGET_ACCOUNT_ID", "").strip()
+
+    notifier = _make_notifier()
 
     try:
         mapping = load_checked_mapping(path, allowlist_path)
     except MappingError as exc:
-        logger.error(json.dumps({"layer": 1, "severity": "error", "code": "MAPPING_INVALID", "problems": exc.problems}))
+        invalid = {"layer": 1, "severity": "error", "code": "MAPPING_INVALID", "group": "*",
+                   "message": "; ".join(exc.problems), "action": "none", "dry_run": dry_run,
+                   "problems": exc.problems}
+        _log([invalid])
+        _log(_safe_notify(notifier, [invalid], dry_run, target))
         raise  # fail the invocation so the error alarm fires; never run on a bad file
 
     sso_admin = boto3.client("sso-admin")
@@ -34,8 +73,8 @@ def handler(event, context):
     if not instances:
         raise RuntimeError("No IAM Identity Center instance found in this region")
     instance = instances[0]
+
     # The account that permission sets are assigned on. Set by Terraform; falls back to this account.
-    target = os.environ.get("TARGET_ACCOUNT_ID", "").strip()
     if target and not re.fullmatch(r"\d{12}", target):
         raise RuntimeError("TARGET_ACCOUNT_ID must be a 12-digit AWS account ID")
     account_id = target or boto3.client("sts").get_caller_identity()["Account"]
@@ -50,9 +89,11 @@ def handler(event, context):
         dry_run=dry_run,
     )
     findings = reconciler.run()
-    levels = {"error": logging.ERROR, "warning": logging.WARNING}
-    for finding in findings:
-        logger.log(levels.get(finding["severity"], logging.INFO), json.dumps(finding))
+    _log(findings)
+
+    extra = _safe_notify(notifier, findings, dry_run, account_id)
+    _log(extra)
+    findings = findings + extra
 
     summary = {
         "code": "RUN_SUMMARY",
