@@ -71,6 +71,8 @@ jobs:
       TF_VAR_schedule_enabled: "true"
       TF_VAR_target_account_id: ${{ vars.TARGET_ACCOUNT_ID }}
       TF_VAR_git_sha: ${{ github.sha }}
+      TF_VAR_alerts_enabled: ${{ secrets.ALERT_EMAIL != '' }}
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
@@ -119,6 +121,8 @@ jobs:
       TF_VAR_schedule_enabled: "true"
       TF_VAR_target_account_id: ${{ vars.TARGET_ACCOUNT_ID }}
       TF_VAR_git_sha: ${{ github.sha }}
+      TF_VAR_alerts_enabled: ${{ secrets.ALERT_EMAIL != '' }}
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
     steps:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
